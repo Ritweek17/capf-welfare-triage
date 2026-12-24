@@ -36,11 +36,11 @@ export default function CommanderView({ onLogout }: CommanderViewProps) {
         <div>
           <div className="commander-sidebar-brand">
             <span><ShieldCheck size={20} /></span>
-            <div><strong>CENTURION</strong><small>Command welfare view</small></div>
+            <div><strong>CENTURION</strong><small>Unit welfare overview</small></div>
           </div>
           <nav className="commander-nav" aria-label="Commander navigation">
             <CommanderNavButton active={activeTab === "overview"} icon={<LayoutDashboard size={16} />} onClick={() => setActiveTab("overview")}>Overview</CommanderNavButton>
-            <CommanderNavButton active={activeTab === "trends"} icon={<BarChart3 size={16} />} onClick={() => setActiveTab("trends")}>Wellbeing trends</CommanderNavButton>
+            <CommanderNavButton active={activeTab === "trends"} icon={<BarChart3 size={16} />} onClick={() => setActiveTab("trends")}>Unit welfare trends</CommanderNavButton>
             <CommanderNavButton active={activeTab === "privacy"} icon={<EyeOff size={16} />} onClick={() => setActiveTab("privacy")}>Privacy boundary</CommanderNavButton>
           </nav>
         </div>
@@ -56,7 +56,7 @@ export default function CommanderView({ onLogout }: CommanderViewProps) {
             <span className="commander-kicker">COMMANDER · AGGREGATE VIEW</span>
             <h1>{summary?.unit ?? "Unit welfare overview"}</h1>
           </div>
-          <div className="commander-topbar-status"><span /> Live synthetic data · 30-day window</div>
+          <div className="commander-topbar-status"><span /> Synthetic snapshot · {summary?.data_as_of ?? "current"}</div>
         </header>
 
         {error ? <div className="commander-error" role="alert">{error}</div> : null}
@@ -89,34 +89,42 @@ function CommanderContent({ summary, activeTab }: { summary: UnitSummary; active
     <div className="commander-content">
       <section className="commander-intro">
         <div>
-          <span className="commander-kicker">UNIT HEALTH PICTURE</span>
+          <span className="commander-kicker">UNIT WELFARE PICTURE</span>
           <h2>Support where the unit pattern shifts.</h2>
-          <p>Aggregate indicators help identify where welfare support may be useful. Individual names, scores, notes, check-ins, and biometric values are not shown in this view.</p>
+          <p>Aggregate welfare trends help identify where unit-level support may be useful. Individual names, identifiers, scores, notes, check-ins, and biometric values are not shown in this view.</p>
         </div>
-        <div className="commander-privacy-badge"><ShieldCheck size={16} /><span>0 individual risk records exposed</span></div>
+        <div className="commander-privacy-badge"><ShieldCheck size={16} /><span>Aggregate view only · no individual welfare records</span></div>
       </section>
+
+      {summary.data_limited ? (
+        <section className="commander-error" role="status">
+          Source data is outside the freshness window for {summary.limited_personnel_count} personnel.
+          This view shows aggregate last-known trends as of {summary.data_as_of}; no new welfare
+          signal was generated for limited records.
+        </section>
+      ) : null}
 
       <section className="commander-metric-grid" aria-label="Aggregate unit metrics">
         <MetricCard label="Personnel in unit" value={summary.personnel_count} detail="Synthetic roster count" />
-        <MetricCard label="Open support alerts" value={summary.open_alert_count} detail="Welfare Officer queue" accent="attention" />
+        <MetricCard label="Open welfare follow-ups" value={summary.open_alert_count} detail="Welfare Officer queue" accent="attention" />
         <MetricCard label="Check-in participation" value={`${latest?.checkin_participation_rate ?? 0}%`} detail="Latest recorded day" accent="blue" />
-        <MetricCard label="Aggregate signal" value={aggregateSignal.toFixed(2)} detail={signalDelta >= 0 ? `+${signalDelta.toFixed(2)} vs prior point` : `${signalDelta.toFixed(2)} vs prior point`} accent="sage" />
+        <MetricCard label="Unit welfare trend" value={aggregateSignal.toFixed(2)} detail={signalDelta >= 0 ? `+${signalDelta.toFixed(2)} vs prior point` : `${signalDelta.toFixed(2)} vs prior point`} accent="sage" />
       </section>
 
       {activeTab === "overview" ? (
         <section className="commander-hero-panel">
           <div className="commander-panel-heading">
-            <div><span className="commander-kicker">SECTOR HEALTH</span><h2>Unit wellbeing trajectory</h2><p>Aggregate signal and voluntary participation over the last 30 days.</p></div>
+            <div><span className="commander-kicker">UNIT WELFARE TREND</span><h2>Welfare trends across the unit</h2><p>Aggregate deviation indicator and voluntary participation over the last 30 days.</p></div>
             <span className="commander-period"><CalendarDays size={14} /> 30 days</span>
           </div>
           <TrendChart points={summary.trend_30d} />
-          <div className="commander-chart-footer"><span><TrendingUp size={14} /> Aggregate vector only</span><span>Human welfare review remains the decision point</span></div>
+          <div className="commander-chart-footer"><span><TrendingUp size={14} /> Aggregate deviation indicator only</span><span>Human welfare review remains the decision point</span></div>
         </section>
       ) : (
         <section className="commander-hero-panel">
           <div className="commander-panel-heading">
-            <div><span className="commander-kicker">WELLBEING TRENDS</span><h2>30-day aggregate movement</h2><p>Use this signal as context for unit-level support planning, not as an individual assessment.</p></div>
-            <span className="commander-period"><BarChart3 size={14} /> Aggregate vector</span>
+            <div><span className="commander-kicker">UNIT WELFARE TRENDS</span><h2>30-day aggregate movement</h2><p>Use this unit welfare trend as context for unit-level support planning, not as an individual assessment.</p></div>
+            <span className="commander-period"><BarChart3 size={14} /> Aggregate trend</span>
           </div>
           <TrendChart points={summary.trend_30d} />
           <div className="commander-trend-note"><ShieldCheck size={15} /><span>Commander access excludes individual identifiers and raw welfare records by design.</span></div>
@@ -140,12 +148,12 @@ function CommanderPrivacyPanel() {
   return (
     <div className="commander-content">
       <section className="commander-privacy-panel">
-        <div className="commander-privacy-heading"><span><ShieldCheck size={20} /></span><div><span className="commander-kicker">PRIVACY LANE · CLEAR</span><h2>Aggregate intelligence only</h2></div></div>
-        <p>Commander access is intentionally limited to unit-level trends and counts. This prevents welfare signals from becoming a personnel surveillance or disciplinary tool.</p>
+        <div className="commander-privacy-heading"><span><ShieldCheck size={20} /></span><div><span className="commander-kicker">PRIVACY LANE · CLEAR</span><h2>Aggregate view only</h2></div></div>
+        <p>Commander access is intentionally limited to unit-level welfare trends and counts. This prevents welfare signals from becoming a personnel surveillance or disciplinary tool.</p>
         <div className="commander-privacy-list">
           <PrivacyItem title="No individual identifiers" text="Names, person IDs, notes, and individual check-ins are excluded from the Commander response." />
           <PrivacyItem title="Welfare Officer boundary" text="Individual explainable alerts and intervention records remain available only to authorized Welfare Officers." />
-          <PrivacyItem title="Human-led support" text="Aggregate movement is context for support planning; it is never a diagnosis or fitness-for-duty decision." />
+          <PrivacyItem title="Human-led support" text="A unit welfare trend is context for support planning; it is never a diagnosis or fitness-for-duty decision." />
         </div>
       </section>
     </div>

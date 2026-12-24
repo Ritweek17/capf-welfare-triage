@@ -1,5 +1,7 @@
 import type {
   AlertItem,
+  AlertNotesResponse,
+  AlertsResponse,
   CheckInRequest,
   CheckInResponse,
   LoginResponse,
@@ -8,7 +10,6 @@ import type {
 } from "../types/auth";
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "/api";
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
 const SESSION_KEY = "centurion-session";
 
 function getStoredAccessToken(): string | null {
@@ -88,9 +89,16 @@ export async function submitCheckIn(
   });
 }
 
-export async function fetchAlerts(): Promise<AlertItem[]> {
-  const response = await apiRequest<{ alerts: AlertItem[] }>("/alerts");
-  return response.alerts;
+export async function fetchAlerts(): Promise<AlertsResponse> {
+  return apiRequest<AlertsResponse>("/alerts");
+}
+
+export async function fetchAlertDetail(alertId: string): Promise<AlertItem> {
+  return apiRequest<AlertItem>(`/alerts/${alertId}`);
+}
+
+export async function fetchAlertNotes(alertId: string): Promise<AlertNotesResponse> {
+  return apiRequest<AlertNotesResponse>(`/alerts/${alertId}/notes`);
 }
 
 export async function logIntervention(

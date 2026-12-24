@@ -27,7 +27,7 @@ export default function TrendChart({ points }: TrendChartProps) {
           <XAxis dataKey="label" tick={{ fontSize: 11 }} />
           <YAxis tick={{ fontSize: 11 }} />
           <Tooltip />
-          <Line type="monotone" dataKey="avg_risk_indicator" name="Average support indicator" stroke="#78a91c" strokeWidth={3} dot={false} />
+          <Line type="monotone" dataKey="avg_risk_indicator" name="Aggregate deviation indicator" stroke="#78a91c" strokeWidth={3} dot={false} />
         </LineChart>
       </ResponsiveContainer>
     </div>
