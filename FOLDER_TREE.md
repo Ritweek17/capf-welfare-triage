@@ -23,13 +23,15 @@ Note: Commander, Welfare Officer, and Personnel are **one responsive dashboard a
 │   │   ├── db.py                    # DB session/connection setup
 │   │   ├── routes/
 │   │   │   ├── checkins.py          # POST /checkins
-│   │   │   ├── alerts.py            # GET /alerts (welfare_officer only)
-│   │   │   ├── unit_summary.py      # GET /unit-summary (commander only)
+│   │   │   ├── alerts.py            # /alerts queue/detail/notes/log (welfare_officer, own unit, audited)
+│   │   │   ├── unit_summary.py      # GET /unit-summary (commander only, aggregates)
 │   │   │   └── auth_routes.py       # POST /login
-│   │   └── risk_bridge.py           # calls risk_engine.compute_risk() synchronously — triggered
-│   │                                #   after checkin save AND on every GET /alerts call; stores RiskResult
+│   │   └── risk_bridge.py           # calls risk_engine.compute_risk() synchronously after check-in
+│   │                                #   and on first read-only GET /alerts; reuses stored results,
+│   │                                #   fails closed on stale/unavailable data
 │   └── tests/
-│       └── test_rbac.py             # proves commander can't see individual data, etc.
+│       ├── test_rbac.py             # role, self, and same-unit boundaries
+│       └── test_api.py              # end-to-end API seam, privacy, workflow, fail-closed tests
 │
 ├── /risk-engine
 │   ├── setup.py                     # so backend can `pip install -e .`

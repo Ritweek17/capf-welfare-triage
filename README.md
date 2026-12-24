@@ -36,8 +36,20 @@ PYTHONPATH=backend:risk-engine uvicorn app.main:app --reload --host 127.0.0.1 --
 
 The API uses `data/synthetic_data.sqlite3` by default. To use a disposable
 copy during rehearsal, set `CAPF_API_DB=/path/to/demo.sqlite3`. The committed
-database is seeded synthetic data; runtime risk results and intervention
-records are written to the database used by the API.
+database is seeded synthetic data; runtime risk results, intervention records,
+and access logs are written to the database used by the API. On first use the
+API records the synthetic dataset's latest source date as its snapshot date so
+live check-ins do not shift the evaluation timeline. Set `CAPF_DATA_AS_OF` (for
+example `CAPF_DATA_AS_OF=2026-12-24`) to pin or advance the reference date and
+verify fail-closed stale-data limitations without editing source records.
+
+The API applies the strict `score > 2.0` threshold, cold-start floor, and
+latest-flagged-result refresh semantics. Optional check-in notes are not risk
+factors and are excluded from alert listings and Personnel/Commander responses;
+a Welfare Officer opens them only through `GET /alerts/{alert_id}/notes`, which
+records an access-log entry for each note returned. Stale or unavailable source
+data creates no new result or alert and is reported as a limitation with any
+last-known state and timestamp.
 
 Install and start the dashboard in a second terminal:
 
@@ -73,11 +85,24 @@ runner:
 PYTHONPATH=risk-engine python -m unittest discover -s risk-engine/tests -v
 ```
 
-Backend RBAC tests use the same runner:
+Backend API and RBAC tests use the same runner:
 
 ```bash
 PYTHONPATH=backend:risk-engine python -m unittest discover -s backend/tests -v
 ```
+
+The full synthetic demo seam test exercises Personnel login and check-in
+receipt, recomputation, latest flagged alerts, audited note detail, Welfare
+Officer follow-up and closure, newer-result reappearance, and Commander
+aggregate-only output in a disposable SQLite copy:
+
+```bash
+PYTHONPATH=backend:risk-engine python -m unittest discover -s backend/tests -p 'test_api.py' -v
+```
+
+The API/RBAC suite also covers cross-role and cross-unit rejection, consent
+gating and revocation, missing-data neutrality, and stale/unavailable fail-closed
+behavior.
 
 The model purpose, limitations, synthetic-data boundary, consent gate, and
 human-review requirement are documented in [MODEL_CARD.md](MODEL_CARD.md).

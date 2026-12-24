@@ -23,10 +23,19 @@ decision.
 
 The model compares recent observations with the same person's baseline using
 robust, transparent deviation calculations. It is unsupervised and does not
-use fabricated stress, suicide, incident, or clinical labels. Missing check-ins
-are treated as missing data and may produce a separate activity-gap factor;
-they are not treated as evidence of poor wellbeing. A single unusual period is
-protected by the current-window aggregation and explainable thresholding.
+use fabricated stress, suicide, incident, or clinical labels. Only a strict
+`score > 2.0` flags a result; results at or below the threshold carry no
+suggested tier. Missing check-ins are treated as missing data and may produce a
+separate activity-gap factor after baseline floors are met; they are not
+treated as evidence of poor wellbeing. A single unusual period is protected by
+the current-window aggregation and explainable thresholding. Optional
+free-text check-in notes remain outside automated scoring and are exposed only
+through an explicit audited Welfare Officer detail workflow. Simulated
+biometric records contribute only while per-person consent is true; revoking
+consent excludes them without creating a signal. When dated source data is
+older than 7 days relative to the reference date, or is unavailable, the engine
+returns fail-closed `data_unavailable` and the backend stores no new result,
+preserving any last-known state and timestamp for authorized operators.
 
 The data is entirely synthetic, so this prototype reports scenario behavior,
 not clinical accuracy, fairness, or real-world predictive performance. Human
@@ -37,6 +46,10 @@ be made from the signal alone.
 
 The deterministic scenario tests cover stable baseline, workload escalation,
 deployment/recovery imbalance, voluntary wellness decline, false-positive
-protection, cold start, and biometric consent gating. The integration rehearsal
-also verifies the full synthetic path from check-in through alert, intervention,
-and Commander aggregate without manual database edits.
+protection, cold start, strict threshold/tier alignment, biometric consent
+gating and revocation, missing data, and stale/unavailable fail-closed behavior.
+The integration tests exercise the full API seam from Personnel check-in
+receipt through latest-flagged alert refresh, audited note detail, Welfare
+Officer follow-up and closure, newer-result reappearance, cross-role/unit
+rejection, and Commander aggregate-only output in a disposable SQLite copy
+without manual database edits.
