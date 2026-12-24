@@ -23,6 +23,7 @@ HISTORY_FLOOR_DAYS = 14
 DUTY_CYCLE_FLOOR = 3
 CURRENT_WINDOW_DAYS = 21
 FLAG_THRESHOLD = 2.0
+MAX_SOURCE_DATA_AGE_DAYS = 7
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +77,7 @@ class PersonHistory:
     checkins: list[Mapping[str, Any]] = field(default_factory=list)
     biometric_consent: bool = False
     biometric_records: list[Mapping[str, Any]] = field(default_factory=list)
+    evaluated_on: date | None = None
 
     @classmethod
     def from_mapping(cls, history: Mapping[str, Any]) -> "PersonHistory":
@@ -91,10 +93,15 @@ class PersonHistory:
             checkins=list(history.get("checkins") or []),
             biometric_consent=consent,
             biometric_records=list(history.get("biometric_records") or []) if consent else [],
+            evaluated_on=_parse_date(history.get("evaluated_on")),
         )
 
 
-def compute_risk(history: PersonHistory | Mapping[str, Any]) -> RiskResult:
+def compute_risk(
+    history: PersonHistory | Mapping[str, Any],
+    *,
+    evaluated_on: date | str | None = None,
+) -> RiskResult:
     """Compute an explainable personal-baseline welfare-support signal.
 
     The function deliberately does not diagnose stress. It compares recent
@@ -102,6 +109,10 @@ def compute_risk(history: PersonHistory | Mapping[str, Any]) -> RiskResult:
     the same person's prior pattern. Missing check-ins are treated as missing
     data; they are only surfaced as a separate activity-gap factor when the gap
     is persistent.
+
+    When ``evaluated_on`` is supplied (or carried on the history), source data
+    older than :data:`MAX_SOURCE_DATA_AGE_DAYS` fails closed as
+    ``data_unavailable`` rather than producing a scored or flagged result.
     """
 
     typed_history = (
@@ -120,16 +131,19 @@ def compute_risk(history: PersonHistory | Mapping[str, Any]) -> RiskResult:
             flagged=False,
         )
 
-    dated_records = _all_dated_records(typed_history)
-    if not dated_records:
-        return RiskResult(
-            status="scored",
-            score=0.0,
-            display_score=0,
-            flagged=False,
-        )
+    availability_reason, latest_record_date = assess_data_availability(
+        typed_history,
+        evaluated_on=evaluated_on,
+    )
+    if availability_reason is not None or latest_record_date is None:
+        return _data_unavailable_result()
 
-    current_date = max(record_date for record_date, _ in dated_records)
+    reference_date = (
+        _parse_date(evaluated_on)
+        if evaluated_on is not None
+        else typed_history.evaluated_on
+    )
+    current_date = reference_date or latest_record_date
     current_start = current_date - timedelta(days=CURRENT_WINDOW_DAYS - 1)
     signals: list[tuple[str, float, float, str]] = []
 
@@ -141,11 +155,11 @@ def compute_risk(history: PersonHistory | Mapping[str, Any]) -> RiskResult:
     if typed_history.biometric_consent:
         _add_biometric_signal(typed_history, current_start, signals)
 
-    score = _composite_score(signals)
+    score = round(_composite_score(signals), 3)
     flagged = score > FLAG_THRESHOLD
     return RiskResult(
         status="scored",
-        score=round(score, 3),
+        score=score,
         display_score=min(100, round(score * 25)),
         flagged=flagged,
         factors=[
@@ -153,8 +167,78 @@ def compute_risk(history: PersonHistory | Mapping[str, Any]) -> RiskResult:
             for name, signal, _weight, deviation in signals
             if signal >= 1.0
         ],
-        suggested_tier=suggested_tier(score),
+        suggested_tier=suggested_tier(score) if flagged else None,
     )
+
+
+def assess_data_availability(
+    history: PersonHistory | Mapping[str, Any],
+    *,
+    evaluated_on: date | str | None = None,
+) -> tuple[str | None, date | None]:
+    """Return an unavailable reason and latest source date when data is stale.
+
+    ``None`` means the source records are fresh enough to evaluate. Missing
+    dated records return ``missing_source_data``; records older than
+    :data:`MAX_SOURCE_DATA_AGE_DAYS` relative to the reference date return
+    ``stale_source_data``. Callers that cannot trust the data must fail closed
+    instead of storing a new scored or flagged result.
+    """
+
+    typed_history = (
+        history
+        if isinstance(history, PersonHistory)
+        else PersonHistory.from_mapping(history)
+    )
+    dated_records = _all_dated_records(typed_history)
+    if not dated_records:
+        return "missing_source_data", None
+
+    latest_record_date = max(record_date for record_date, _ in dated_records)
+    reference_date = (
+        _parse_date(evaluated_on)
+        if evaluated_on is not None
+        else typed_history.evaluated_on
+    )
+    if (
+        reference_date is not None
+        and (reference_date - latest_record_date).days
+        > MAX_SOURCE_DATA_AGE_DAYS
+    ):
+        return "stale_source_data", latest_record_date
+    return None, latest_record_date
+
+
+def _data_unavailable_result() -> RiskResult:
+    """Return a fail-closed result without a score, flag, or factors."""
+
+    return RiskResult(
+        status="data_unavailable",
+        score=None,
+        display_score=None,
+        flagged=False,
+        factors=[],
+        suggested_tier=None,
+    )
+
+
+def _parse_date(value: object) -> date | None:
+    """Parse an ISO date/datetime value, returning ``None`` when invalid."""
+
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    text = str(value)
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).date()
+    except ValueError:
+        try:
+            return date.fromisoformat(text)
+        except ValueError:
+            return None
 
 
 def _all_dated_records(history: PersonHistory) -> list[tuple[date, Mapping[str, Any]]]:

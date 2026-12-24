@@ -61,11 +61,18 @@ All data below is **entirely fake/generated** — no real personnel data is used
 | `id` | string (PK) | |
 | `person_id` | string (FK) | |
 | `computed_at` | datetime | |
-| `status` | enum | `baseline_building` \| `scored` |
-| `score` | float, nullable | null if `baseline_building` |
+| `status` | enum | `baseline_building` \| `scored` (fail-closed `data_unavailable` results are never persisted) |
+| `score` | float, nullable | null if `baseline_building`; flagged only when strictly `> 2.0` |
 | `flagged` | bool | |
-| `factors` | JSON, nullable | list of contributing-factor objects |
-| `suggested_tier` | string, nullable | |
+| `factors` | JSON, nullable | required contributing-factor list for flagged results; empty for cold start |
+| `suggested_tier` | string, nullable | present only for flagged results |
+
+## `runtime_metadata` (created at API runtime)
+
+| Field | Type | Notes |
+|---|---|---|
+| `key` | string (PK) | e.g. `data_as_of` |
+| `value` | string | synthetic snapshot date captured from the latest dated source record; anchors freshness checks so live check-ins do not shift the dataset timeline. `CAPF_DATA_AS_OF` can override it for rehearsal/stale-data verification. |
 
 ## `AccessLog` (privacy requirement — logs every view of individual-level data)
 
@@ -75,13 +82,13 @@ All data below is **entirely fake/generated** — no real personnel data is used
 | `accessed_by_person_id` | string (FK) | must be a `welfare_officer` |
 | `accessed_person_id` | string (FK) | whose record was viewed |
 | `timestamp` | datetime | |
-| `reason` | string, nullable | optional justification note |
+| `reason` | string, nullable | optional justification note; records individual alert list/detail views, each check-in note returned, and intervention outcomes |
 
 ## `Alert` (derived from a flagged `RiskResult`)
 
 Alerts are not a separate raw-data source in the SQLite seed. The backend exposes
-the latest flagged `RiskResult` as an alert and uses its risk-result ID as
-`alert_id`.
+each monitored person's newest non-closed flagged `RiskResult` as an alert and
+uses its risk-result ID as `alert_id`.
 
 | Field | Type | Notes |
 |---|---|---|
@@ -91,10 +98,13 @@ the latest flagged `RiskResult` as an alert and uses its risk-result ID as
 | `score` | float | never returned to the Personnel role |
 | `display_score` | int | welfare-officer presentation value |
 | `factors` | JSON | required contributing-factor list |
-| `suggested_tier` | string, nullable | non-diagnostic support recommendation |
-| `status` | string | e.g. `open`, `reviewed` |
+| `suggested_tier` | string, nullable | non-diagnostic prompt, only for flagged results |
+| `status` | string | `open` or latest intervention state: `reviewed`, `follow_up_scheduled`, `closed` |
+| `follow_up_date` | date, nullable | optional human-scheduled follow-up |
+| `status_updated_at` | datetime, nullable | latest workflow update time |
+| `has_checkin_notes` | bool | indicates optional notes exist without exposing their text |
 
-## `Intervention`
+## `Intervention` (created at API runtime)
 
 | Field | Type | Notes |
 |---|---|---|
@@ -102,10 +112,15 @@ the latest flagged `RiskResult` as an alert and uses its risk-result ID as
 | `alert_id` | string (FK) | references a flagged `RiskResult` |
 | `officer_id` | string (FK) | Welfare Officer who logged the outcome |
 | `action_taken` | string | human welfare action recorded |
-| `notes` | string, nullable | optional outcome notes |
-| `status` | string | current intervention state |
-| `follow_up_date` | date, nullable | optional human-scheduled follow-up |
+| `notes` | string, nullable | optional outcome notes (separate from check-in notes) |
+| `status` | string | current human workflow state: `reviewed` \| `follow_up_scheduled` \| `closed` |
+| `follow_up_date` | date, nullable | optional human-scheduled voluntary follow-up |
 | `timestamp` | datetime | |
+
+Alert listings never include check-in note text or `intervention.notes`. Optional
+check-in notes are returned only by the explicit, audited Welfare Officer
+`GET /alerts/{alert_id}/notes` workflow, and stale/unavailable source data fails
+closed without storing a new risk result.
 
 ## Generator Notes for the Data Lead
 

@@ -4,9 +4,12 @@ from __future__ import annotations
 
 
 def suggested_tier(score: float) -> str | None:
-    """Map a composite deviation to a non-diagnostic support action."""
+    """Map a composite deviation to a non-diagnostic support action.
 
-    if score < 2.0:
+    Tiers are emitted only when the strict ``score > 2.0`` boundary is met.
+    """
+
+    if score <= 2.0:
         return None
     if score < 3.0:
         return "informal_checkin"
