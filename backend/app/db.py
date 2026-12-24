@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from risk_engine.scoring import RiskResult
+from risk_engine.scoring import RiskResult, assess_data_availability
 
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "synthetic_data.sqlite3"
@@ -25,10 +25,20 @@ def utc_now() -> str:
     )
 
 
+class ClosingConnection(sqlite3.Connection):
+    """SQLite connection that closes when its context manager exits."""
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
+        try:
+            return bool(super().__exit__(exc_type, exc, traceback))
+        finally:
+            self.close()
+
+
 def get_db_connection() -> sqlite3.Connection:
     """Get a foreign-key-enforcing connection to the synthetic SQLite database."""
 
-    connection = sqlite3.connect(DB_PATH)
+    connection = sqlite3.connect(DB_PATH, factory=ClosingConnection)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     ensure_runtime_tables(connection)
@@ -53,13 +63,82 @@ def ensure_runtime_tables(connection: sqlite3.Connection) -> None:
         )
         """
     )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS runtime_metadata (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )
+        """
+    )
     columns = {
         row[1]
         for row in connection.execute("PRAGMA table_info(interventions)").fetchall()
     }
     if "follow_up_date" not in columns:
         connection.execute("ALTER TABLE interventions ADD COLUMN follow_up_date TEXT NULL")
+    _initialize_data_as_of(connection)
     connection.commit()
+
+
+def _initialize_data_as_of(connection: sqlite3.Connection) -> None:
+    """Persist the synthetic dataset's snapshot date once per database."""
+
+    existing = connection.execute(
+        "SELECT value FROM runtime_metadata WHERE key = 'data_as_of'"
+    ).fetchone()
+    if existing is not None:
+        return
+    latest_dates: list[str] = []
+    for table, column in (
+        ("duty_records", "date"),
+        ("leave_records", "date"),
+        ("checkins", "timestamp"),
+        ("biometric_records", "date"),
+    ):
+        row = connection.execute(
+            f"SELECT MAX(substr({column}, 1, 10)) FROM {table}"
+        ).fetchone()
+        if row is not None and row[0]:
+            latest_dates.append(str(row[0]))
+    snapshot_date = max(latest_dates) if latest_dates else date.today().isoformat()
+    connection.execute(
+        "INSERT INTO runtime_metadata (key, value) VALUES ('data_as_of', ?)",
+        (snapshot_date,),
+    )
+
+
+def _parse_reference_date(value: str) -> date:
+    """Parse an ISO date/datetime override into a calendar date."""
+
+    text = value.strip()
+    if "T" in text:
+        text = text.split("T", 1)[0]
+    try:
+        return date.fromisoformat(text)
+    except ValueError as exc:
+        raise ValueError(f"Invalid CAPF_DATA_AS_OF date: {value!r}") from exc
+
+
+def get_data_as_of() -> date:
+    """Return the dataset snapshot date used to anchor freshness checks.
+
+    ``CAPF_DATA_AS_OF`` can pin or advance the snapshot date for rehearsals
+    and stale-data verification. Otherwise the date is persisted once from the
+    latest synthetic source record so live check-ins do not shift the dataset's
+    reference timeline.
+    """
+
+    override = os.getenv("CAPF_DATA_AS_OF")
+    if override:
+        return _parse_reference_date(override)
+    with get_db_connection() as connection:
+        row = connection.execute(
+            "SELECT value FROM runtime_metadata WHERE key = 'data_as_of'"
+        ).fetchone()
+    if row is not None:
+        return date.fromisoformat(str(row[0]))
+    return date.today()
 
 
 def get_demo_account(service_id: str) -> sqlite3.Row | None:
@@ -230,42 +309,57 @@ def store_risk_result(person_id: str, result: RiskResult) -> str:
     return result_id
 
 
-def list_open_alerts() -> list[sqlite3.Row]:
-    """Return each person's latest flagged result and its intervention status."""
+def _latest_intervention_status(alert_id: str) -> str:
+    """Order by timestamp then insertion order for deterministic transitions."""
 
+    return (
+        f"COALESCE((SELECT i.status FROM interventions i "
+        f"WHERE i.alert_id = {alert_id} "
+        f"ORDER BY i.timestamp DESC, i.rowid DESC LIMIT 1), 'open')"
+    )
+
+
+def list_open_alerts(unit: str | None = None) -> list[sqlite3.Row]:
+    """Return each person's newest flagged result if it is still active."""
+
+    unit_clause = ""
+    params: tuple[Any, ...] = ()
+    if unit is not None:
+        unit_clause = "AND p.unit = ?"
+        params = (unit,)
     with get_db_connection() as connection:
         return connection.execute(
-            """
+            f"""
             SELECT latest.id, latest.person_id, latest.computed_at, latest.score,
                    latest.flagged, latest.factors, latest.suggested_tier,
-                   COALESCE(
-                       (SELECT i.status
-                        FROM interventions i
-                        WHERE i.alert_id = latest.id
-                        ORDER BY i.timestamp DESC
-                        LIMIT 1),
-                       'open'
-                   ) AS alert_status
+                   latest.rowid AS result_rowid,
+                   {_latest_intervention_status('latest.id')} AS alert_status,
+                   (SELECT i.follow_up_date
+                    FROM interventions i
+                    WHERE i.alert_id = latest.id
+                    ORDER BY i.timestamp DESC, i.rowid DESC
+                    LIMIT 1) AS follow_up_date,
+                   (SELECT i.timestamp
+                    FROM interventions i
+                    WHERE i.alert_id = latest.id
+                    ORDER BY i.timestamp DESC, i.rowid DESC
+                    LIMIT 1) AS status_updated_at
             FROM risk_results latest
-            INNER JOIN (
-                SELECT person_id, MAX(computed_at) AS computed_at
-                FROM risk_results
-                WHERE flagged = 1
-                GROUP BY person_id
-            ) newest
-              ON newest.person_id = latest.person_id
-             AND newest.computed_at = latest.computed_at
-            WHERE latest.flagged = 1
-              AND COALESCE(
-                  (SELECT i.status
-                   FROM interventions i
-                   WHERE i.alert_id = latest.id
-                   ORDER BY i.timestamp DESC
-                   LIMIT 1),
-                  'open'
-              ) <> 'closed'
-            ORDER BY latest.computed_at DESC
-            """
+            INNER JOIN persons p ON p.person_id = latest.person_id
+            WHERE latest.id = (
+                SELECT r2.id
+                FROM risk_results r2
+                WHERE r2.person_id = latest.person_id AND r2.flagged = 1
+                ORDER BY r2.computed_at DESC, r2.rowid DESC
+                LIMIT 1
+            )
+              AND latest.flagged = 1
+              AND p.role = 'personnel'
+              {unit_clause}
+              AND {_latest_intervention_status('latest.id')} <> 'closed'
+            ORDER BY latest.computed_at DESC, latest.rowid DESC
+            """,
+            params,
         ).fetchall()
 
 
@@ -324,20 +418,72 @@ def get_alert(alert_id: str) -> sqlite3.Row | None:
         ).fetchone()
 
 
+def get_latest_intervention(alert_id: str) -> sqlite3.Row | None:
+    """Return the current human workflow state for an alert."""
+
+    with get_db_connection() as connection:
+        return connection.execute(
+            """
+            SELECT status, follow_up_date, timestamp, action_taken
+            FROM interventions
+            WHERE alert_id = ?
+            ORDER BY timestamp DESC, rowid DESC
+            LIMIT 1
+            """,
+            (alert_id,),
+        ).fetchone()
+
+
 def get_latest_risk_result(person_id: str) -> sqlite3.Row | None:
     """Return the most recent stored risk result for one person."""
 
     with get_db_connection() as connection:
         return connection.execute(
             """
-            SELECT id, status, score, flagged, factors, suggested_tier
+            SELECT id, person_id, computed_at, status, score, flagged, factors,
+                   suggested_tier
             FROM risk_results
             WHERE person_id = ?
-            ORDER BY computed_at DESC
+            ORDER BY computed_at DESC, rowid DESC
             LIMIT 1
             """,
             (person_id,),
         ).fetchone()
+
+
+def get_checkin_notes(person_id: str) -> list[sqlite3.Row]:
+    """Return optional free-text notes only for an authorized detail view."""
+
+    with get_db_connection() as connection:
+        return connection.execute(
+            """
+            SELECT id AS checkin_id, timestamp, note
+            FROM checkins
+            WHERE person_id = ?
+              AND note IS NOT NULL
+              AND TRIM(note) <> ''
+            ORDER BY timestamp DESC, rowid DESC
+            """,
+            (person_id,),
+        ).fetchall()
+
+
+def has_checkin_notes(person_id: str) -> bool:
+    """Report whether a person has optional notes without exposing their text."""
+
+    with get_db_connection() as connection:
+        row = connection.execute(
+            """
+            SELECT 1
+            FROM checkins
+            WHERE person_id = ?
+              AND note IS NOT NULL
+              AND TRIM(note) <> ''
+            LIMIT 1
+            """,
+            (person_id,),
+        ).fetchone()
+    return row is not None
 
 
 def log_intervention(
@@ -394,33 +540,27 @@ def log_intervention(
 def get_unit_summary(unit: str) -> dict[str, Any]:
     """Build an aggregate-only 30-day Commander summary."""
 
+    reference_date = get_data_as_of()
     with get_db_connection() as connection:
         personnel_count = connection.execute(
             "SELECT COUNT(*) FROM persons WHERE unit = ? AND role = 'personnel'",
             (unit,),
         ).fetchone()[0]
         open_alert_count = connection.execute(
-            """
+            f"""
             SELECT COUNT(*)
             FROM risk_results result
-            INNER JOIN (
-                SELECT person_id, MAX(computed_at) AS computed_at
-                FROM risk_results
-                WHERE flagged = 1
-                GROUP BY person_id
-            ) newest
-              ON newest.person_id = result.person_id
-             AND newest.computed_at = result.computed_at
             INNER JOIN persons p ON p.person_id = result.person_id
-            WHERE result.flagged = 1 AND p.unit = ? AND p.role = 'personnel'
-              AND COALESCE(
-                  (SELECT i.status
-                   FROM interventions i
-                   WHERE i.alert_id = result.id
-                   ORDER BY i.timestamp DESC
-                   LIMIT 1),
-                  'open'
-              ) <> 'closed'
+            WHERE result.flagged = 1
+              AND p.unit = ? AND p.role = 'personnel'
+              AND result.id = (
+                  SELECT r2.id
+                  FROM risk_results r2
+                  WHERE r2.person_id = result.person_id AND r2.flagged = 1
+                  ORDER BY r2.computed_at DESC, r2.rowid DESC
+                  LIMIT 1
+              )
+              AND {_latest_intervention_status('result.id')} <> 'closed'
             """,
             (unit,),
         ).fetchone()[0]
@@ -468,9 +608,23 @@ def get_unit_summary(unit: str) -> dict[str, Any]:
                     "checkin_participation_rate": participation,
                 }
             )
+
+    limited_personnel_count = 0
+    for person_id in get_personnel_ids(unit):
+        history = get_person_history(person_id)
+        unavailable_reason, _latest_source_date = assess_data_availability(
+            history,
+            evaluated_on=reference_date,
+        )
+        if unavailable_reason is not None:
+            limited_personnel_count += 1
+
     return {
         "unit": unit,
         "trend_30d": trend,
         "open_alert_count": open_alert_count,
         "personnel_count": personnel_count,
+        "data_as_of": reference_date.isoformat(),
+        "data_limited": limited_personnel_count > 0,
+        "limited_personnel_count": limited_personnel_count,
     }

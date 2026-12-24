@@ -18,7 +18,7 @@ def submit_checkin(
 ) -> CheckInResponse:
     """Save a voluntary check-in and synchronously recompute personal risk."""
 
-    checkin_id, timestamp = insert_checkin(user.person_id, request.dict())
+    checkin_id, timestamp = insert_checkin(user.person_id, request.model_dump())
     recompute_person_risk(user.person_id)
     return CheckInResponse(
         status="received",
